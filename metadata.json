@@ -1,0 +1,6 @@
+{
+  "name": "Smart File Manager",
+  "description": "فایل‌منیجر حرفه‌ای، سریع و کاملاً آفلاین برای مدیریت، دسته‌بندی، جست‌وجو، تحلیل حافظه، ابزارهای نظم‌دهی و مدیریت فایل‌های ZIP با پشتیبانی از فارسی و انگلیسی (RTL/LTR).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

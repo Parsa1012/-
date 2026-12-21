@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.graphics.createBitmap
 import com.example.data.model.ApkInfo
 import com.example.data.model.FileItem
 import com.example.data.model.ZipEntryInfo
@@ -455,7 +456,7 @@ private fun PdfPreviewPane(path: String) {
                 renderer.openPage(pageIndex).use { page ->
                     val w = (page.width * 2).coerceAtMost(1400)
                     val h = (w * page.height / page.width.coerceAtLeast(1)).coerceAtMost(2000)
-                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val bmp = createBitmap(w, h)
                     bmp.eraseColor(android.graphics.Color.WHITE)
                     page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                     bmp

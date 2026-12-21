@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.scale
 import com.example.data.model.FileCategory
 import com.example.data.model.FileItem
 import com.example.data.repository.FileTypeClassifier
@@ -82,9 +83,9 @@ fun tintForFile(item: FileItem): Color {
 @Composable
 fun FileThumbnailBox(
     item: FileItem,
+    modifier: Modifier = Modifier,
     size: Dp = 46.dp,
-    cornerRadius: Dp = 12.dp,
-    modifier: Modifier = Modifier
+    cornerRadius: Dp = 12.dp
 ) {
     val canThumb = !item.isDirectory && !item.isSafDocument &&
         (FileTypeClassifier.isPreviewableImage(item.extension) || FileTypeClassifier.isPreviewableVideo(item.extension))
@@ -149,7 +150,7 @@ private fun loadLocalThumbnail(path: String, ext: String, targetPx: Int): Bitmap
             try {
                 retriever.setDataSource(path)
                 val frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                frame?.let { Bitmap.createScaledBitmap(it, targetPx, targetPx, true) }
+                frame?.scale(targetPx, targetPx, true)
             } finally {
                 retriever.release()
             }

@@ -14,6 +14,7 @@ import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import com.example.data.local.CachedFileEntity
 import com.example.data.local.TrashEntryEntity
 import com.example.data.model.ApkInfo
@@ -67,11 +68,11 @@ class FileRepository(private val context: Context) {
     fun buildManageAllFilesIntent(): Intent {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                data = Uri.parse("package:${context.packageName}")
+                data = "package:${context.packageName}".toUri()
             }
         } else {
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.parse("package:${context.packageName}")
+                data = "package:${context.packageName}".toUri()
             }
         }
     }
@@ -711,7 +712,7 @@ class FileRepository(private val context: Context) {
                 versionName = info.versionName ?: "—",
                 versionCode = versionCode,
                 fileSize = file.length(),
-                minSdk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) appInfo?.minSdkVersion else null,
+                minSdk = appInfo?.minSdkVersion,
                 targetSdk = appInfo?.targetSdkVersion
             )
         } catch (_: Exception) {
@@ -722,8 +723,8 @@ class FileRepository(private val context: Context) {
     fun openFileWithExternalApp(item: FileItem): Result<Unit> {
         return try {
             val uri = when {
-                item.isSafDocument && item.safUriString != null -> Uri.parse(item.safUriString)
-                item.path.startsWith("content://") -> Uri.parse(item.path)
+                item.isSafDocument && item.safUriString != null -> item.safUriString.toUri()
+                item.path.startsWith("content://") -> item.path.toUri()
                 else -> {
                     val file = File(item.path)
                     FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -746,8 +747,8 @@ class FileRepository(private val context: Context) {
             if (files.isEmpty()) return Result.failure(IllegalArgumentException("No files selected"))
             val resolveUri: (FileItem) -> Uri = { item ->
                 when {
-                    item.isSafDocument && item.safUriString != null -> Uri.parse(item.safUriString)
-                    item.path.startsWith("content://") -> Uri.parse(item.path)
+                    item.isSafDocument && item.safUriString != null -> item.safUriString.toUri()
+                    item.path.startsWith("content://") -> item.path.toUri()
                     else -> FileProvider.getUriForFile(
                         context, "${context.packageName}.fileprovider", File(item.path)
                     )

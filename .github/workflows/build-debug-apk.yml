@@ -19,7 +19,7 @@ permissions:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     env:
       GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx2560m -Dfile.encoding=UTF-8 -Dorg.gradle.workers.max=2 -Dorg.gradle.parallel=false -Dorg.gradle.configuration-cache=false"
@@ -34,19 +34,36 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK & accept licenses
-        uses: android-actions/setup-android@v3
-
-      - name: Install required Android SDK packages
+      - name: Configure Android SDK (use preinstalled or install)
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platform-tools" || true
-          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" || \
-            sdkmanager "platforms;android-37" "build-tools;37.0.0" || \
-            sdkmanager "platforms;android-36" "build-tools;36.0.0" || true
-          ls -la "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/platforms" || true
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          if [ -d "$SDK_ROOT/cmdline-tools/latest/bin" ]; then
+            echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          fi
+          if [ -d "$SDK_ROOT/platform-tools" ]; then
+            echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          fi
+          echo "Using SDK_ROOT=$SDK_ROOT"
+          ls -la "$SDK_ROOT" || true
 
-      - name: Prepare valid debug keystore (with automatic fallback)
+      - name: Accept licenses & install SDK 37 if needed
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || find "${ANDROID_SDK_ROOT}" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            echo "Found sdkmanager: $SDKMANAGER"
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platform-tools" || true
+            "$SDKMANAGER" "platforms;android-37.0" "build-tools;37.0.0" || \
+              "$SDKMANAGER" "platforms;android-37" "build-tools;37.0.0" || \
+              "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" || true
+            ls -la "${ANDROID_SDK_ROOT}/platforms" || true
+          else
+            echo "sdkmanager not found; Gradle will attempt auto-download if allowed."
+          fi
+
+      - name: Prepare unencrypted standard debug keystore
         run: |
           rm -f debug.keystore
           if [ -f debug.keystore.base64 ]; then
@@ -77,15 +94,13 @@ jobs:
             fi
           fi
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Ensure gradlew is executable with LF line endings
+      - name: Prepare gradlew permissions & line endings
         run: |
           sed -i 's/\r$//' gradlew || true
           chmod +x gradlew
+          ./gradlew --version --no-daemon || true
 
-      - name: Build Debug APK (unencrypted, no obfuscation)
+      - name: Build Debug APK (no encryption, no obfuscation)
         run: |
           ./gradlew :app:assembleDebug \
             --no-daemon \
@@ -94,7 +109,7 @@ jobs:
             -Dorg.gradle.workers.max=2 \
             -Dorg.gradle.configuration-cache=false
 
-      - name: Prepare Debug and Unsigned APK files
+      - name: Export Debug & Unsigned APK files
         run: |
           SRC="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$SRC" ]; then
@@ -115,22 +130,22 @@ jobs:
                   if upper.startswith("META-INF/") and (upper.endswith(sig_exts) or upper == "META-INF/MANIFEST.MF"):
                       continue
                   zout.writestr(info, zin.read(info.filename))
-          print("Created genuinely unsigned APK:", dst)
+          print("Unsigned APK created:", dst)
           PY
           ls -lh dist/
 
-      - name: Verify APK has no INTERNET permission
+      - name: Verify no INTERNET permission in merged manifest
         run: |
-          MANIFEST=$(find app/build/intermediates/merged_manifests -name "AndroidManifest.xml" | head -n 1 || true)
+          MANIFEST=$(find app/build/intermediates/merged_manifests -name "AndroidManifest.xml" 2>/dev/null | head -n 1 || true)
           if [ -n "$MANIFEST" ] && [ -f "$MANIFEST" ]; then
-            echo "Checking manifest: $MANIFEST"
+            echo "Checking: $MANIFEST"
             if grep -qi "android.permission.INTERNET" "$MANIFEST"; then
-              echo "ERROR: INTERNET permission detected in merged manifest!"
+              echo "ERROR: INTERNET permission detected!"
               exit 1
             fi
-            echo "OK: 100% offline verified (no INTERNET permission)."
+            echo "OK: 100% offline (no INTERNET permission)."
           else
-            echo "WARNING: Merged manifest not found at expected path; skipping grep check."
+            echo "WARN: Merged manifest path differed; skipping grep check."
           fi
 
       - name: Upload APK artifacts
@@ -140,8 +155,9 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
 
-      - name: Create GitHub Release with Debug & Unsigned APKs
+      - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
@@ -149,10 +165,8 @@ jobs:
           body: |
             نسخه **1.0.1** بدون رمزگذاری و بدون Obfuscation برای **Smart File Manager** (کاملاً آفلاین، بدون مجوز `INTERNET`).
 
-            - `smart-file-manager-v1.0.1-debug.apk`: نسخه Debug (قابل نصب مستقیم روی گوشی بدون نیاز به پسورد یا امضای Release)
-            - `smart-file-manager-v1.0.1-unsigned.apk`: نسخه کاملاً بدون امضا (Unsigned)
-            - سازگار با Android 13 و Samsung Galaxy A32
-            - پشتیبانی کامل از فارسی (RTL) و انگلیسی (LTR)
+            - `smart-file-manager-v1.0.1-debug.apk`: نسخه Debug (قابل نصب مستقیم روی گوشی)
+            - `smart-file-manager-v1.0.1-unsigned.apk`: نسخه بدون امضا (Unsigned)
           files: |
             dist/smart-file-manager-v1.0.1-debug.apk
             dist/smart-file-manager-v1.0.1-unsigned.apk

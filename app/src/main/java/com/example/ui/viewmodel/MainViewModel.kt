@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.app.Application
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.SmartFileManagerApp
@@ -385,7 +386,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     safBreadcrumbDocIds = crumbs ?: listOf((parentDocId ?: "") to "SAF")
                 )
             }
-            val uri = Uri.parse(treeUriString)
+            val uri = treeUriString.toUri()
             val items = fileRepo.listSafChildren(uri, parentDocId)
             val sorted = organizerRepo.sortItems(
                 items,
@@ -640,7 +641,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openItem(item: FileItem) {
         if (item.isDirectory) {
             if (item.isSafDocument && _uiState.value.activeSafTreeUri != null) {
-                val parsedUri = Uri.parse(item.safUriString ?: item.path)
+                val parsedUri = (item.safUriString ?: item.path).toUri()
                 val docId = try {
                     DocumentsContract.getDocumentId(parsedUri)
                 } catch (_: Exception) {

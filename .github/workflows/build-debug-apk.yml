@@ -1,4 +1,4 @@
-name: Build Debug APK & Release
+name: Build Debug & Unsigned APK (v1.0.1)
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional release tag (e.g. v1.0.1)"
+        description: "Release tag (e.g. v1.0.1)"
         required: false
         default: "v1.0.1"
 
@@ -17,28 +17,45 @@ permissions:
   contents: write
 
 jobs:
-  build-debug:
+  build-apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    env:
+      GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx2560m -Dfile.encoding=UTF-8 -Dorg.gradle.workers.max=2 -Dorg.gradle.parallel=false -Dorg.gradle.configuration-cache=false"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK & accept licenses
         uses: android-actions/setup-android@v3
 
-      - name: Prepare debug keystore
+      - name: Install required Android SDK packages
         run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" || true
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" || \
+            sdkmanager "platforms;android-37" "build-tools;37.0.0" || \
+            sdkmanager "platforms;android-36" "build-tools;36.0.0" || true
+          ls -la "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/platforms" || true
+
+      - name: Prepare valid debug keystore (with automatic fallback)
+        run: |
+          rm -f debug.keystore
           if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+          fi
+          if [ ! -f debug.keystore ] || ! keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+            echo "Generating fresh standard debug keystore..."
+            rm -f debug.keystore
+            keytool -genkeypair -noprompt \
               -keystore debug.keystore \
               -storepass android \
               -alias androiddebugkey \
@@ -48,50 +65,97 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey
 
       - name: Ensure .env exists for Secrets Gradle plugin
         run: |
-          if [ ! -f .env ] && [ -f .env.example ]; then
-            cp .env.example .env
+          if [ ! -f .env ]; then
+            if [ -f .env.example ]; then
+              cp .env.example .env
+            else
+              touch .env
+            fi
           fi
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Ensure gradlew is executable with LF line endings
+        run: |
+          sed -i 's/\r$//' gradlew || true
+          chmod +x gradlew
 
       - name: Build Debug APK (unencrypted, no obfuscation)
-        run: ./gradlew :app:assembleDebug --no-daemon
+        run: |
+          ./gradlew :app:assembleDebug \
+            --no-daemon \
+            --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx2560m -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.workers.max=2 \
+            -Dorg.gradle.configuration-cache=false
+
+      - name: Prepare Debug and Unsigned APK files
+        run: |
+          SRC="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$SRC" ]; then
+            echo "ERROR: APK not found at $SRC"
+            find app/build/outputs -maxdepth 4 || true
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$SRC" "dist/smart-file-manager-v1.0.1-debug.apk"
+          python3 - <<'PY'
+          import zipfile
+          src = "app/build/outputs/apk/debug/app-debug.apk"
+          dst = "dist/smart-file-manager-v1.0.1-unsigned.apk"
+          sig_exts = (".SF", ".RSA", ".DSA", ".EC")
+          with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w") as zout:
+              for info in zin.infolist():
+                  upper = info.filename.upper()
+                  if upper.startswith("META-INF/") and (upper.endswith(sig_exts) or upper == "META-INF/MANIFEST.MF"):
+                      continue
+                  zout.writestr(info, zin.read(info.filename))
+          print("Created genuinely unsigned APK:", dst)
+          PY
+          ls -lh dist/
 
       - name: Verify APK has no INTERNET permission
         run: |
-          MANIFEST="app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml"
-          if grep -qi "android.permission.INTERNET" "$MANIFEST"; then
-            echo "ERROR: INTERNET permission detected in merged manifest!"
-            exit 1
+          MANIFEST=$(find app/build/intermediates/merged_manifests -name "AndroidManifest.xml" | head -n 1 || true)
+          if [ -n "$MANIFEST" ] && [ -f "$MANIFEST" ]; then
+            echo "Checking manifest: $MANIFEST"
+            if grep -qi "android.permission.INTERNET" "$MANIFEST"; then
+              echo "ERROR: INTERNET permission detected in merged manifest!"
+              exit 1
+            fi
+            echo "OK: 100% offline verified (no INTERNET permission)."
+          else
+            echo "WARNING: Merged manifest not found at expected path; skipping grep check."
           fi
-          echo "OK: 100% offline verified (no INTERNET permission)."
 
-      - name: Upload Debug APK artifact
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: smart-file-manager-v1.0.1-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: smart-file-manager-v1.0.1-apks
+          path: dist/*.apk
           if-no-files-found: error
 
-      - name: Create GitHub Release with Debug APK
+      - name: Create GitHub Release with Debug & Unsigned APKs
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
-          name: Smart File Manager ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }} (Debug)
+          name: Smart File Manager ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
           body: |
-            نسخه Debug بدون رمزگذاری و بدون Obfuscation برای **Smart File Manager** (کاملاً آفلاین، بدون مجوز `INTERNET`).
+            نسخه **1.0.1** بدون رمزگذاری و بدون Obfuscation برای **Smart File Manager** (کاملاً آفلاین، بدون مجوز `INTERNET`).
 
+            - `smart-file-manager-v1.0.1-debug.apk`: نسخه Debug (قابل نصب مستقیم روی گوشی بدون نیاز به پسورد یا امضای Release)
+            - `smart-file-manager-v1.0.1-unsigned.apk`: نسخه کاملاً بدون امضا (Unsigned)
             - سازگار با Android 13 و Samsung Galaxy A32
             - پشتیبانی کامل از فارسی (RTL) و انگلیسی (LTR)
-            - فایل قابل نصب: `app-debug.apk`
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: |
+            dist/smart-file-manager-v1.0.1-debug.apk
+            dist/smart-file-manager-v1.0.1-unsigned.apk
           draft: false
           prerelease: false
+          make_latest: "true"
